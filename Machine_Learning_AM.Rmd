@@ -1,0 +1,149 @@
+---
+title: "Machine_AM"
+author: "AM"
+date: "2026-02-23"
+output: html_document
+---
+
+
+```{r}
+library("readr")
+library("factoextra")
+library("ggrepel")
+library("caret")
+library("pROC")
+mrna <- read.csv("C:/Users/Adrian/Downloads/BRCA_mRNA.csv", row.names = 1) #First column as name of genes(row.names=1)
+labels <- read.csv("C:/Users/Adrian/Downloads/BRCA_label_num.csv")
+mrna_t=t(mrna) #Rows=Samples and Columns=Genes
+```
+
+```{r}
+##Outlier inspection and Variance filtering##
+any(is.na(mrna_t)) #It shows that there are´nt any NAs in the mrna_t 
+summary(mrna_t[,1]) #It shows a mena=O and it means that this dataset already is normalized (Z-Score)
+
+#Variance Filtering
+filtering=function(x){
+  var_each_column=apply(x,2,var)
+  
+  #Variance threshold: 25th percentile
+  thr=quantile(var_each_column,0.25)
+  
+  # Keep column  with variance above the threshold
+  x_filt=x[,var_each_column>thr]
+  x_filt
+}
+mrna_t_filt=filtering(mrna_t)
+
+#Calculating of the PCA with prcomp()
+pca_res=prcomp(mrna_t_filt,scale. = FALSE)
+
+pca_outliers <- function(data_1,data_2){
+  
+  ##Cumulative Variance explained PLot##
+  pve  <- (data_1$sdev^2) / sum(data_1$sdev^2)   # proportion variance explained 
+  cpve <- cumsum(pve)                                # cumulative proportion 
+  
+  #Number of PCs needed to explain at least 90% of the variance
+  k <- which(cpve >= 0.90)[1] #[1]<- Returns the index of cpve.
+  print(paste("90% variance is reached at", k, "PCs"))
+  
+  #Dataframe with PCs to arrive to 0.90 of cpve,proportion variance explained and cumulative proportion. 
+  scree_df <- data.frame(
+    PC = seq_along(pve),
+    PVE=pve,
+    CPVE = cpve
+  )
+  #Perform the Cumulative explained Plot with ggplot. 
+  plot_cumvar <- ggplot(scree_df, aes(x = PC, y = CPVE)) +
+    geom_line(color = "steelblue") +
+    geom_point(color = "steelblue") +
+    geom_hline(yintercept = 0.90, linetype = "dashed", color = "red") +  # 90% line
+    scale_y_continuous(limits = c(0, 1)) +
+    labs(
+      title = "Cumulative Proportion of Variance Explained",
+      x = "Principal Component",
+      y = "Cumulative Proportion"
+    ) +
+    theme_minimal()
+  print(plot_cumvar)
+  
+  reduced_space=data_1$x[,1:k] #Reduced_spacae with a cumvar=0.9
+  distances <- sqrt(rowSums(reduced_space^2))
+  df_dist <- data.frame(dist = distances,
+                        order = seq_along(distances))
+  
+   plot_reduced=ggplot(df_dist, aes(x = dist)) +
+  geom_histogram(bins = 40, fill = "steelblue", color = "black") +
+  theme_minimal() +
+  labs(title = "Distribution of PCA-based distances",
+       x = "Euclidean distance (90% PCA space)",
+       y = "Frequency")
+    
+  print(plot_reduced)
+  return (list(reduced_space=reduced_space, k=k))
+  }
+
+pca_result=pca_outliers(pca_res,mrna_t_filt)
+```
+
+
+```{r}
+##Clustering with K-Means##
+set.seed(123)
+fviz_nbclust(pca_result$reduced_space, kmeans, method = "wss") #Elbow Method to view the Optimal number of clusters
+kmeans_res=kmeans(pca_result$reduced_space,
+                     centers = 5,
+                     nstart = 25)
+plot_df <- data.frame(
+  PC1 = pca_res$x[,1],
+  PC2 = pca_res$x[,2],
+  cluster = as.factor(kmeans_res$cluster),
+  label = as.factor(labels[,1])
+)
+ggplot(plot_df, aes(PC1, PC2, color = cluster)) +
+  geom_point(alpha = 0.7) +
+  theme_minimal() +
+  labs(title = "K-means clusters")
+ggplot(plot_df, aes(PC1, PC2, color = label)) +
+  geom_point(alpha = 0.7) +
+  theme_minimal() +
+  labs(title = "True labels")
+
+prop.table(table(kmeans_res$cluster, labels[,1]), 1)
+```
+```{r}
+##Logistic Regression##
+y <- factor(ifelse(labels[,1] == 4, 1, 0),
+            levels = c(0,1),
+            labels = c("Other","Subtype4"))
+X=pca_res$x[,1:2]
+data_model=data.frame(y,X)
+linear_model=glm(y ~ .,data=data_model, family = binomial)
+
+prob <- predict(linear_model, type = "response")
+roc_obj <- roc(y, prob)
+
+plot(roc_obj)
+auc(roc_obj)
+
+control <- trainControl(
+  method = "cv",
+  number = 5,
+  classProbs = TRUE,
+  summaryFunction = twoClassSummary
+)
+
+model_cv <- train(
+  y ~ .,
+  data = data_model,
+  method = "glm",
+  family = "binomial",
+  trControl = control,
+  metric = "ROC"
+)
+
+model_cv
+
+```
+
